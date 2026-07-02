@@ -1,0 +1,44 @@
+# Data files — never committed
+*.bed
+*.bed.gz
+*.bed.gz.tbi
+*.bedGraph
+*.bedGraph.gz
+*.bam
+*.bam.bai
+*.fastq
+*.fastq.gz
+*.fasta
+*.fasta.gz
+*.fa
+*.fa.gz
+
+# Output directories
+results/
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Environments
+.venv/
+venv/
+env/
+
+# Jupyter / IPython
+.ipynb_checkpoints/
+*.ipynb
+
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+*.swp
