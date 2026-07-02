@@ -92,7 +92,16 @@ def _read_single_bedgraph(path, min_coverage=1):
                 continue
             try:
                 val = float(parts[3])
-                cov = int(parts[4]) if len(parts) >= 5 and parts[4].lstrip("-").isdigit() else None
+                # 6-col bismark/MethylDackel format: pct  Nmod  Nunmethylated
+                # col4 = Nmod (0 for fully unmethylated sites — must NOT be used
+                # as total coverage or 0%-methylation sites get dropped).
+                # Total coverage = Nmod + Nunmethylated.
+                if len(parts) >= 6 and parts[4].lstrip("-").isdigit() and parts[5].lstrip("-").isdigit():
+                    cov = int(parts[4]) + int(parts[5])
+                elif len(parts) >= 5 and parts[4].lstrip("-").isdigit():
+                    cov = int(parts[4])
+                else:
+                    cov = None
             except (ValueError, IndexError):
                 continue
             if cov is not None and cov < min_coverage:
