@@ -105,6 +105,7 @@ python methontbench.py \
             GSM5649518_EMSeq_HG002_LAB01_REP02.bedGraph.gz \
     --min-cov-ont 5 \
     --min-cov-truth 1 \
+    --canonical-only \
     --exclude-sex-mito \
     --save-merged-truth results/hg002_truth_merged.bed \
     --threads 8 \
@@ -123,6 +124,7 @@ python methontbench.py \
 | `--min-cov-ont` | 5 | Minimum ONT read coverage to include a site |
 | `--min-cov-truth` | 1 | Minimum truth coverage (ignored if the file has no coverage column) |
 | `--save-merged-truth` | — | Path to save the averaged truth bedGraph (only useful with multiple `--truth` files) |
+| `--canonical-only` | off | Keep only canonical chromosomes (chr1–22, chrX, chrY, chrM). Drops unplaced / alternative contigs (chrUn_*, chr*_random, chrEBV, …) |
 | `--exclude-sex-mito` | off | Exclude chrY and chrM / chrMT sites |
 | `--mod-codes` | `m` | Comma-separated modkit modification codes to retain (e.g. `m,h` for 5mC and 5hmC) |
 | `--threads` | 1 | Parallel threads: ≥2 loads files concurrently and parallelises per-chromosome stats |

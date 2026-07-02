@@ -7,9 +7,13 @@ When multiple truth files are supplied they are merged by averaging across repli
 
 import argparse
 import gzip
+import re
 import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
+
+# Canonical chromosomes: chr1–chr22, chrX, chrY, chrM / chrMT
+_CANONICAL_RE = re.compile(r"^chr([0-9]+|X|Y|M|MT)$")
 
 import numpy as np
 import pandas as pd
@@ -339,6 +343,10 @@ Examples:
                              "(only relevant when multiple --truth files are given)")
 
     # ── Site filters ──────────────────────────────────────────────────────────
+    parser.add_argument("--canonical-only", action="store_true",
+                        help="Keep only canonical chromosomes (chr1–chr22, chrX, chrY, chrM). "
+                             "Removes unplaced/alternative contigs such as chrUn_*, "
+                             "chr*_random, chrEBV, etc.")
     parser.add_argument("--exclude-sex-mito", action="store_true",
                         help="Exclude chrY and chrM / chrMT (mitochondrial) from analysis")
 
@@ -394,6 +402,14 @@ Examples:
     if len(merged) == 0:
         sys.exit("[error] No overlapping sites found. "
                  "Check that chromosome naming is consistent (chr prefix).")
+
+    # ── Canonical chromosomes only ────────────────────────────────────────────
+    if args.canonical_only:
+        before = len(merged)
+        mask   = merged["chrom"].map(lambda c: bool(_CANONICAL_RE.match(c)))
+        merged = merged[mask].copy()
+        print(f"[filter]  canonical only → {len(merged):,} sites "
+              f"({before - len(merged):,} non-canonical removed)", flush=True)
 
     # ── Exclude chrM / chrY ───────────────────────────────────────────────────
     if args.exclude_sex_mito:
