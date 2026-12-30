@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
 MethONTBench — ONT CpG Methylation Benchmarking Tool
-Compares modkit pileup output against one or more truth sets (EM-Seq / WGBS bedGraphs).
+Compares modkit pileup output against one or more truth sets (EM-seq / WGBS bedGraphs).
 When multiple truth files are supplied they are merged by averaging across replicates.
 """
+
+__version__ = "1.1.0"
 
 import argparse
 import gzip
@@ -12,16 +14,24 @@ import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
-# Canonical chromosomes: chr1–chr22, chrX, chrY, chrM / chrMT
-_CANONICAL_RE = re.compile(r"^chr([0-9]+|X|Y|M|MT)$")
-
+import matplotlib
 import numpy as np
 import pandas as pd
 from scipy import stats
-import matplotlib
+
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
+import matplotlib.gridspec as gridspec  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.colors import LogNorm  # noqa: E402
+
+# Canonical human chromosomes: 1–22, X, Y, M / MT, with or without the chr prefix
+_CANONICAL_RE = re.compile(r"^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$")
+
+# Lines to skip in BED / bedGraph files
+_HEADER_PREFIXES = ("#", "track", "browser")
+
+# Absorbs floating-point error in the "within N percentage points" comparisons
+_TOLERANCE = 1e-9
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -38,36 +48,42 @@ def open_maybe_gz(path):
 
 def load_modkit_pileup(path, min_coverage=1, mod_codes=("m",)):
     """
-    Parse a modkit pileup BED (combine-strand or per-strand).
+    Parse a modkit pileup bedMethyl file (strands combined or separate).
 
-    Columns (tab-separated, no header):
+    When several modification codes are requested (e.g. m and h), their
+    percentages are summed at each position, giving one row per site.
+
+    Columns (no header; older modkit releases separate columns 10+ with spaces):
       0  chrom  1  start(0-based)  2  end  3  mod_code  4  score  5  strand
       6  thickStart  7  thickEnd  8  color  9  Nvalid_cov
-      10 fraction_modified (reported as 0–100 by modkit)
+      10 percent modified (always 0–100)
       11 Nmod  12 Ncanonical  …
     """
     print(f"[load] ONT pileup : {path}", flush=True)
     rows = []
     with open_maybe_gz(path) as fh:
         for line in fh:
-            if line[0] in ("#", "t", "b"):
+            if line.startswith(_HEADER_PREFIXES):
                 continue
-            parts = line.rstrip("\n").split("\t")
+            parts = line.split()
             if len(parts) < 11 or parts[3] not in mod_codes:
                 continue
             try:
                 cov  = int(parts[9])
-                frac = float(parts[10])
+                frac = float(parts[10]) / 100.0
             except ValueError:
                 continue
             if cov < min_coverage:
                 continue
-            if frac > 1.0:          # modkit emits 0–100; normalise
-                frac /= 100.0
             rows.append((parts[0], int(parts[1]), int(parts[2]), parts[5], cov, frac))
 
     df = pd.DataFrame(rows, columns=["chrom", "start", "end", "strand", "ont_cov", "ont_frac"])
-    df["key"] = df["chrom"] + ":" + df["start"].astype(str)
+    if len(set(mod_codes)) > 1:
+        # Rows for different codes at one position share the same valid coverage
+        df = df.groupby(["chrom", "start", "end", "strand"], sort=False, as_index=False).agg(
+            ont_cov=("ont_cov", "first"), ont_frac=("ont_frac", "sum")
+        )
+        df["ont_frac"] = df["ont_frac"].clip(upper=1.0)
     print(f"  → {len(df):,} sites (cov ≥ {min_coverage})", flush=True)
     return df
 
@@ -77,25 +93,30 @@ def _read_single_bedgraph(path, min_coverage=1):
     Parse one bedGraph file.
 
     Supported formats:
-      4-col : chrom  start  end  methylation_value
-      6-col : chrom  start  end  methylation_pct  Nmod  Ntotal   (bismark/MethylDackel)
+      4-col : chrom  start  end  methylation
+      5-col : chrom  start  end  methylation  coverage
+      6-col : chrom  start  end  methylation  Nmethylated  Nunmethylated
+              (MethylDackel bedGraph, Bismark coverage)
 
-    methylation_value is auto-detected: values > 1 are treated as percentages (÷100).
+    The methylation scale is detected once per file: if any value exceeds 1 the
+    whole file is read as percentages, otherwise as fractions.
+
+    Bismark coverage files use 1-based positions with start == end. Such rows are
+    converted to 0-based, half-open coordinates.
     """
     rows = []
+    n_one_based = 0
     with open_maybe_gz(path) as fh:
         for line in fh:
-            if line[0] in ("#", "t", "b"):
+            if line.startswith(_HEADER_PREFIXES):
                 continue
-            parts = line.rstrip("\n").split("\t")
+            parts = line.split()
             if len(parts) < 4:
                 continue
             try:
+                start, end = int(parts[1]), int(parts[2])
                 val = float(parts[3])
-                # 6-col bismark/MethylDackel format: pct  Nmod  Nunmethylated
-                # col4 = Nmod (0 for fully unmethylated sites — must NOT be used
-                # as total coverage or 0%-methylation sites get dropped).
-                # Total coverage = Nmod + Nunmethylated.
+                # In the 6-column format, coverage is the sum of the two counts.
                 if len(parts) >= 6 and parts[4].lstrip("-").isdigit() and parts[5].lstrip("-").isdigit():
                     cov = int(parts[4]) + int(parts[5])
                 elif len(parts) >= 5 and parts[4].lstrip("-").isdigit():
@@ -106,21 +127,33 @@ def _read_single_bedgraph(path, min_coverage=1):
                 continue
             if cov is not None and cov < min_coverage:
                 continue
-            frac = val / 100.0 if val > 1.0 else val
-            rows.append((parts[0], int(parts[1]), int(parts[2]), cov, frac))
-    return pd.DataFrame(rows, columns=["chrom", "start", "end", "truth_cov", "truth_frac"])
+            if start == end:
+                start -= 1
+                n_one_based += 1
+            rows.append((parts[0], start, end, cov, val))
+
+    df = pd.DataFrame(rows, columns=["chrom", "start", "end", "truth_cov", "truth_frac"])
+    if n_one_based:
+        print(f"  → {n_one_based:,} rows converted from 1-based positions", flush=True)
+    if len(df):
+        lo, hi = df["truth_frac"].min(), df["truth_frac"].max()
+        if lo < 0 or hi > 100:
+            sys.exit(f"[error] {path}: column 4 ranges from {lo:g} to {hi:g}. "
+                     "Expected methylation as a fraction (0–1) or percentage (0–100).")
+        if hi > 1:
+            df["truth_frac"] /= 100.0
+    return df
 
 
 def load_truth_bedgraph(paths, min_coverage=1, save_merged=None, n_threads=1):
     """
     Load one or more truth bedGraph files.
     When multiple files are given, an outer join is performed and methylation
-    fractions are averaged across replicates (missing sites get NaN and are dropped).
+    fractions are averaged across the replicates that cover each site.
     """
     if len(paths) == 1:
         print(f"[load] truth bedGraph : {paths[0]}", flush=True)
         df = _read_single_bedgraph(paths[0], min_coverage)
-        df["key"] = df["chrom"] + ":" + df["start"].astype(str)
         print(f"  → {len(df):,} sites loaded", flush=True)
         return df
 
@@ -151,7 +184,6 @@ def load_truth_bedgraph(paths, min_coverage=1, save_merged=None, n_threads=1):
     merged["truth_frac"] = merged[meth_cols].mean(axis=1)
     merged = merged[["chrom", "start", "end", "truth_frac"]].dropna()
     merged["truth_cov"]  = None    # no single coverage after averaging
-    merged["key"]        = merged["chrom"] + ":" + merged["start"].astype(str)
 
     print(f"  → {len(merged):,} sites after averaging {len(paths)} replicates", flush=True)
 
@@ -192,8 +224,8 @@ def compute_metrics(ont, truth):
         "mean_truth":   round(float(np.mean(truth)),  6),
         "median_ont":   round(float(np.median(ont)),  6),
         "median_truth": round(float(np.median(truth)),6),
-        "within_10pct": float(np.mean(abs_diff <= 0.10)),
-        "within_20pct": float(np.mean(abs_diff <= 0.20)),
+        "within_10pct": float(np.mean(abs_diff <= 0.10 + _TOLERANCE)),
+        "within_20pct": float(np.mean(abs_diff <= 0.20 + _TOLERANCE)),
     }
 
 
@@ -238,14 +270,14 @@ def make_plots(merged, metrics, chr_stats, out_dir, prefix):
     fig.suptitle(
         f"MethONTBench  |  n={metrics['n_sites']:,}  "
         f"Pearson r={metrics['pearson_r']:.4f}  Spearman ρ={metrics['spearman_r']:.4f}",
-        fontsize=13, fontweight="bold",
+        fontsize=13, fontweight="bold", y=0.95,
     )
     gs = gridspec.GridSpec(2, 3, figure=fig, hspace=0.38, wspace=0.35)
 
     # 1. Density scatter
     ax = fig.add_subplot(gs[0, 0])
-    h  = ax.hist2d(truth, ont, bins=100, cmap="Blues", cmin=1)
-    fig.colorbar(h[3], ax=ax, label="count")
+    h  = ax.hist2d(truth, ont, bins=100, cmap="Blues", norm=LogNorm())
+    fig.colorbar(h[3], ax=ax, label="CpG sites (log scale)")
     ax.plot([0, 1], [0, 1], "r--", lw=1, label="y=x")
     ax.set_xlabel("Truth methylation"); ax.set_ylabel("ONT methylation")
     ax.set_title("Density scatter"); ax.set_xlim(0, 1); ax.set_ylim(0, 1)
@@ -266,7 +298,7 @@ def make_plots(merged, metrics, chr_stats, out_dir, prefix):
     ax.hist(diff, bins=100, color="steelblue", edgecolor="none")
     ax.axvline(0, color="red", lw=1.2, ls="--")
     ax.set_xlabel("ONT − Truth"); ax.set_ylabel("Count")
-    ax.set_title(f"Error dist  MAE={metrics['mae']:.4f}  RMSE={metrics['rmse']:.4f}")
+    ax.set_title(f"Error distribution  MAE={metrics['mae']:.4f}  RMSE={metrics['rmse']:.4f}")
 
     # 4. Methylation distributions
     ax = fig.add_subplot(gs[1, 0])
@@ -284,7 +316,10 @@ def make_plots(merged, metrics, chr_stats, out_dir, prefix):
         colors = ["steelblue" if r >= 0.9 else "orange" if r >= 0.7 else "red" for r in chr_r]
         ax.barh(labels, chr_r, color=colors); ax.set_xlim(0, 1)
         for i, (r, n) in enumerate(zip(chr_r, chr_n)):
-            ax.text(r + 0.005, i, f"{r:.3f} (n={n:,})", va="center", fontsize=6)
+            inside = r >= 0.4
+            ax.text(0.02 if inside else max(r, 0) + 0.02, i, f"{r:.3f} (n={n:,})", va="center",
+                    fontsize=6, color="white" if inside else "black")
+        ax.invert_yaxis()
     ax.set_xlabel("Pearson r"); ax.set_title("Per-chromosome Pearson r")
 
     # 6. Error vs ONT coverage deciles
@@ -292,7 +327,11 @@ def make_plots(merged, metrics, chr_stats, out_dir, prefix):
     cov = merged["ont_cov"].values
     abs_err  = np.abs(diff)
     cov_bins = np.unique(np.percentile(cov, np.arange(0, 101, 10)))
-    bin_idx  = np.digitize(cov, cov_bins)
+    if len(cov_bins) == 1:      # every site has the same coverage
+        cov_bins = np.repeat(cov_bins, 2)
+        bin_idx  = np.ones(len(cov), dtype=int)
+    else:                       # the last bin includes the maximum
+        bin_idx  = np.digitize(cov, cov_bins).clip(max=len(cov_bins) - 1)
     medians  = [np.median(abs_err[bin_idx == i]) for i in range(1, len(cov_bins))]
     labels   = [f"{int(cov_bins[i])}–{int(cov_bins[i+1])}" for i in range(len(cov_bins) - 1)]
     ax.bar(range(len(medians)), medians, color="steelblue")
@@ -314,7 +353,7 @@ def make_plots(merged, metrics, chr_stats, out_dir, prefix):
 def main():
     parser = argparse.ArgumentParser(
         prog="methontbench",
-        description="Benchmark ONT CpG methylation (modkit pileup) against EM-Seq / WGBS truth sets.",
+        description="Benchmark ONT CpG methylation (modkit pileup) against EM-seq / WGBS truth sets.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -324,18 +363,20 @@ Examples:
   # Multiple replicates (auto-merged by averaging)
   methontbench.py --ont pileup.bed.gz --truth rep1.bedGraph.gz rep2.bedGraph.gz rep3.bedGraph.gz
 
-  # Save the merged truth and exclude chrM/chrY, use 8 threads
+  # Save the merged truth, exclude chrY and chrM, use 8 threads
   methontbench.py --ont pileup.bed.gz --truth rep*.bedGraph.gz \\
       --save-merged-truth merged_truth.bed \\
       --exclude-sex-mito --threads 8 --prefix hg002 --output-dir results/
 """,
     )
 
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
     # ── Required ──────────────────────────────────────────────────────────────
     parser.add_argument("--ont",   required=True,
                         help="modkit pileup BED file (gzipped or plain)")
     parser.add_argument("--truth", required=True, nargs="+", metavar="BEDGRAPH",
-                        help="One or more truth bedGraph files (EM-Seq / WGBS). "
+                        help="One or more truth bedGraph files (EM-seq / WGBS). "
                              "When multiple files are supplied they are merged by "
                              "averaging methylation fractions across replicates.")
 
@@ -343,7 +384,7 @@ Examples:
     parser.add_argument("--min-cov-ont",   type=int, default=5,
                         help="Minimum ONT read coverage per site (default: 5)")
     parser.add_argument("--min-cov-truth", type=int, default=1,
-                        help="Minimum truth coverage per site (default: 1; "
+                        help="Minimum truth coverage per site, applied to each file (default: 1; "
                              "ignored if the truth file has no coverage column)")
 
     # ── Merge truth options ───────────────────────────────────────────────────
@@ -357,11 +398,12 @@ Examples:
                              "Removes unplaced/alternative contigs such as chrUn_*, "
                              "chr*_random, chrEBV, etc.")
     parser.add_argument("--exclude-sex-mito", action="store_true",
-                        help="Exclude chrY and chrM / chrMT (mitochondrial) from analysis")
+                        help="Exclude chrY and chrM / chrMT from analysis. chrX is kept.")
 
     # ── Modification code ─────────────────────────────────────────────────────
     parser.add_argument("--mod-codes", default="m",
-                        help="Comma-separated modkit modification codes to keep (default: m)")
+                        help="Comma-separated modkit modification codes. Several codes are "
+                             "summed per site, e.g. m,h for 5mC + 5hmC (default: m)")
 
     # ── Performance ───────────────────────────────────────────────────────────
     parser.add_argument("--threads", type=int, default=1,
@@ -378,6 +420,10 @@ Examples:
                         help="Skip generating the summary figure")
 
     args = parser.parse_args()
+
+    for path in [args.ont, *args.truth]:
+        if not Path(path).exists():
+            parser.error(f"file not found: {path}")
 
     out_dir   = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -402,15 +448,14 @@ Examples:
     # ── Merge ─────────────────────────────────────────────────────────────────
     print("[merge]   intersecting on (chrom, start) …", flush=True)
     merged = ont_df.merge(
-        truth_df[["key", "chrom", "truth_cov", "truth_frac"]], on="key", how="inner"
+        truth_df[["chrom", "start", "truth_cov", "truth_frac"]], on=["chrom", "start"], how="inner"
     )
-    merged["chrom"] = merged["chrom_x"]
-    merged.drop(columns=["chrom_x", "chrom_y"], inplace=True, errors="ignore")
     print(f"  → {len(merged):,} overlapping CpG sites", flush=True)
 
     if len(merged) == 0:
         sys.exit("[error] No overlapping sites found. "
-                 "Check that chromosome naming is consistent (chr prefix).")
+                 "Check that both files use the same reference and chromosome names, "
+                 "and that --mod-codes matches the pileup.")
 
     # ── Canonical chromosomes only ────────────────────────────────────────────
     if args.canonical_only:
@@ -428,8 +473,8 @@ Examples:
         print(f"[filter]  excluded chrM/chrMT/chrY → {len(merged):,} sites "
               f"({before - len(merged):,} removed)", flush=True)
 
-    if len(merged) == 0:
-        sys.exit("[error] No sites remain after filtering.")
+    if len(merged) < 2:
+        sys.exit(f"[error] {len(merged)} site(s) remain after filtering; at least 2 are needed.")
 
     # ── Global metrics ────────────────────────────────────────────────────────
     metrics = compute_metrics(merged["ont_frac"].values, merged["truth_frac"].values)
