@@ -51,6 +51,11 @@ python methontbench.py \
 Create the pileup with strands combined, using the reference the reads were aligned to:
 
 ```bash
+# modkit 0.6
+modkit pileup sample.bam sample.bed --cpg --combine-strands --ref GRCh38.fa \
+    --modified-bases 5mC 5hmC
+
+# modkit 0.5 and earlier
 modkit pileup sample.bam sample.bed --cpg --combine-strands --ref GRCh38.fa
 ```
 
