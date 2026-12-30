@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-31
 
 Some fixes change results. Re-run benchmarks made with 1.0.0 before comparing them with 1.1.0.
 
@@ -36,5 +36,5 @@ Some fixes change results. Re-run benchmarks made with 1.0.0 before comparing th
 
 - Initial release.
 
-[1.1.0]: https://github.com/j-jamshidi/MethONTBench/compare/v1.0.0...main
+[1.1.0]: https://github.com/j-jamshidi/MethONTBench/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/j-jamshidi/MethONTBench/releases/tag/v1.0.0
