@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it as below.
+title: MethONTBench
+abstract: Benchmark ONT CpG methylation (modkit pileup) against EM-seq / WGBS truth sets.
+type: software
+authors:
+  - family-names: Jamshidi
+    given-names: Javad
+version: 1.1.0
+license: MIT
+repository-code: https://github.com/j-jamshidi/MethONTBench
