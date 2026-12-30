@@ -1,188 +1,176 @@
 # MethONTBench
 
-A command-line tool for benchmarking Oxford Nanopore Technology (ONT) CpG methylation calls against short-read bisulfite sequencing truth sets (EM-Seq / WGBS).
+[![Tests](https://github.com/j-jamshidi/MethONTBench/actions/workflows/tests.yml/badge.svg)](https://github.com/j-jamshidi/MethONTBench/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Takes a **modkit pileup** BED file as the query and one or more **bedGraph** files as the truth. When multiple truth replicates are provided they are automatically merged by position-wise averaging before comparison.
+Benchmark Oxford Nanopore (ONT) CpG methylation against EM-seq or whole-genome
+bisulfite sequencing (WGBS).
 
----
+MethONTBench compares a [modkit](https://github.com/nanoporetech/modkit) pileup with one or
+more truth bedGraph files, site by site. It reports correlation, error and agreement, and
+writes the matched sites and a summary figure. Truth replicates are averaged automatically.
 
-## Features
+![Example summary figure from simulated data](docs/example_benchmark.png)
 
-- Accepts gzipped or plain BED / bedGraph inputs
-- Auto-merges multiple truth replicates (outer join + mean across replicates)
-- Filters by minimum coverage (ONT and/or truth)
-- Optionally excludes chrY and chrM / chrMT
-- Parallel loading and per-chromosome statistics via `--threads`
-- Computes: Pearson r, Spearman ρ, MAE, RMSE, R², concordance at ±10 / ±20 pct-pts
-- Per-chromosome Pearson r breakdown
-- 6-panel summary figure (density scatter, Bland–Altman, error distribution, methylation histograms, per-chromosome r, error vs coverage)
-- Outputs: metrics TSV, merged site table (gzipped TSV), PNG figure
-
----
-
-## Requirements
-
-- Python ≥ 3.9
-- numpy, pandas, scipy, matplotlib
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
----
+*Example output from simulated data. It does not represent real sequencing performance.*
 
 ## Installation
+
+Requires Python 3.9 or later.
+
+```bash
+pip install git+https://github.com/j-jamshidi/MethONTBench.git
+```
+
+To run the script from a clone without installing it:
 
 ```bash
 git clone https://github.com/j-jamshidi/MethONTBench.git
 cd MethONTBench
 pip install -r requirements.txt
-chmod +x methontbench.py
+python methontbench.py --help
 ```
 
----
+## Quick start
 
-## Input formats
+From a clone, create a small simulated dataset and benchmark it:
 
-### ONT pileup (`--ont`)
+```bash
+python examples/make_example_data.py --output-dir example_data
 
-Output of [`modkit pileup`](https://nanoporetech.github.io/modkit/) in BED format, either per-strand or combine-strand mode. The script reads the standard 18-column modkit BED. The `fraction_modified` column (column 11) is accepted in either 0–100 (modkit default) or 0–1 format.
-
-Example first line:
+python methontbench.py \
+    --ont example_data/ont_pileup.bed.gz \
+    --truth example_data/truth_rep1.bedGraph.gz example_data/truth_rep2.bedGraph.gz \
+    --mod-codes m,h \
+    --prefix example \
+    --output-dir results/
 ```
-chr1  10468  10469  m  28  .  10468  10469  255,0,0  28  92.86  26  2  0  0  7  1  1
-```
-
-### Truth bedGraph (`--truth`)
-
-Standard 4-column bedGraph or the extended 6-column format produced by bismark / MethylDackel:
-
-```
-# 4-column
-chr1  10468  10470  50.0
-
-# 6-column (chrom start end pct Nmod Ntotal)
-chr1  10468  10470  50.0  1  2
-```
-
-Methylation values are auto-detected: values > 1 are treated as percentages and divided by 100.
-
----
 
 ## Usage
 
-### Single truth file
+Create the pileup with strands combined, using the reference the reads were aligned to:
 
 ```bash
-python methontbench.py \
-    --ont   pileup.bed.gz \
-    --truth emseq_rep1.bedGraph.gz \
-    --min-cov-ont 5 \
-    --prefix hg002 \
-    --output-dir results/
+modkit pileup sample.bam sample.bed --cpg --combine-strands --ref GRCh38.fa
 ```
 
-### Multiple truth replicates (auto-merged)
+Then compare it with the truth. This example uses three HG002 EM-seq replicates from
+GEO series [GSE186383](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE186383):
 
 ```bash
-python methontbench.py \
-    --ont   pileup.bed.gz \
-    --truth rep1.bedGraph.gz rep2.bedGraph.gz rep3.bedGraph.gz \
-    --save-merged-truth merged_truth.bed \
-    --prefix hg002 \
-    --output-dir results/
-```
-
-### Full example with all filters and parallelism
-
-```bash
-python methontbench.py \
-    --ont   hg002_ont_combine-strand_pileup.bed.gz \
+methontbench \
+    --ont sample.bed \
     --truth GSM5649515_EMSeq_HG002_LAB02_REP02.bedGraph.gz \
             GSM5649517_EMSeq_HG002_LAB02_REP01.bedGraph.gz \
             GSM5649518_EMSeq_HG002_LAB01_REP02.bedGraph.gz \
-    --min-cov-ont 5 \
-    --min-cov-truth 1 \
+    --mod-codes m,h \
     --canonical-only \
     --exclude-sex-mito \
-    --save-merged-truth results/hg002_truth_merged.bed \
     --threads 8 \
-    --prefix hg002_autosomes \
+    --prefix hg002 \
     --output-dir results/
 ```
 
----
+### Options
 
-## All options
-
-| Flag | Default | Description |
+| Option | Default | Description |
 |---|---|---|
-| `--ont` | required | modkit pileup BED (gzipped or plain) |
-| `--truth` | required | One or more truth bedGraph files. Multiple files are merged by averaging. |
-| `--min-cov-ont` | 5 | Minimum ONT read coverage to include a site |
-| `--min-cov-truth` | 1 | Minimum truth coverage (ignored if the file has no coverage column) |
-| `--save-merged-truth` | — | Path to save the averaged truth bedGraph (only useful with multiple `--truth` files) |
-| `--canonical-only` | off | Keep only canonical chromosomes (chr1–22, chrX, chrY, chrM). Drops unplaced / alternative contigs (chrUn_*, chr*_random, chrEBV, …) |
-| `--exclude-sex-mito` | off | Exclude chrY and chrM / chrMT sites |
-| `--mod-codes` | `m` | Comma-separated modkit modification codes to retain (e.g. `m,h` for 5mC and 5hmC) |
-| `--threads` | 1 | Parallel threads: ≥2 loads files concurrently and parallelises per-chromosome stats |
-| `--output-dir` | `results` | Output directory (created if absent) |
-| `--prefix` | `benchmark` | Prefix for all output file names |
-| `--no-plot` | off | Skip generating the summary figure |
+| `--ont` | required | modkit pileup, plain or gzipped |
+| `--truth` | required | One or more truth bedGraph files, plain or gzipped |
+| `--min-cov-ont` | 5 | Minimum ONT coverage per site |
+| `--min-cov-truth` | 1 | Minimum truth coverage per site, applied to each file. Ignored for files without coverage. |
+| `--mod-codes` | `m` | Modification codes to use. Several codes are summed per site. |
+| `--canonical-only` | off | Keep only chromosomes 1–22, X, Y and M |
+| `--exclude-sex-mito` | off | Exclude chrY and chrM. **chrX is kept.** |
+| `--save-merged-truth` | none | Save the averaged truth to this path (two or more truth files) |
+| `--threads` | 1 | Load files concurrently and compute per-chromosome statistics in parallel |
+| `--output-dir` | `results` | Output directory, created if absent |
+| `--prefix` | `benchmark` | Prefix for output file names |
+| `--no-plot` | off | Skip the summary figure |
+| `--version` | | Print the version |
 
----
+### Choosing modification codes
 
-## Outputs
+EM-seq and bisulfite sequencing do not distinguish 5mC from 5hmC. If the pileup has separate
+rows for each, `--mod-codes m,h` sums them and gives the like-for-like comparison. The default,
+`m`, compares 5mC alone. For a pileup made with `modkit pileup --combine-mods`, use
+`--mod-codes C`.
 
-All files are written to `--output-dir` with the given `--prefix`.
+## Input formats
 
-| File | Description |
+Both inputs must use the same reference and chromosome names. Sites are matched on chromosome
+and 0-based start position.
+
+**ONT pileup.** The bedMethyl output of `modkit pileup`. Use `--combine-strands`: in a
+per-strand pileup, reverse-strand positions do not match a truth set reported per CpG.
+
+**Truth.** Whitespace-delimited, in one of these layouts:
+
+| Columns | Layout | Typical source |
+|---|---|---|
+| 4 | chrom, start, end, methylation | Bismark bedGraph, `MethylDackel extract --fraction` |
+| 5 | chrom, start, end, methylation, coverage | |
+| 6 | chrom, start, end, methylation, methylated count, unmethylated count | `MethylDackel extract`, Bismark coverage |
+
+- **Scale:** methylation can be a percentage or a fraction. A file with any value above 1 is
+  read as percentages.
+- **Strands:** the truth should have one row per CpG, starting at the forward-strand C, to match
+  a strand-combined pileup. `MethylDackel extract --mergeContext` produces this.
+- **Coordinates:** Bismark coverage files use 1-based positions with equal start and end. These
+  are detected and converted.
+
+### How replicates are merged
+
+Each truth file is filtered by `--min-cov-truth`, then the files are joined on position. The
+truth value is the unweighted mean across the replicates that cover the site, so a site needs
+only one replicate to be kept.
+
+## Output
+
+| File | Contents |
 |---|---|
-| `{prefix}_metrics.tsv` | Global metrics and per-chromosome Pearson r |
-| `{prefix}_merged.tsv.gz` | Per-site merged table: chrom, start, end, strand, ont_cov, ont_frac, truth_cov, truth_frac |
-| `{prefix}_benchmark.png` | 6-panel summary figure |
+| `{prefix}_metrics.tsv` | Overall metrics, then a blank line, then Pearson r per chromosome (20 or more sites) |
+| `{prefix}_merged.tsv.gz` | One row per matched site: position, strand, coverage and methylation fraction for ONT and truth. `truth_cov` is empty when replicates are merged. |
+| `{prefix}_benchmark.png` | Six-panel summary figure |
 
-### Metrics explained
+### Metrics
 
 | Metric | Description |
 |---|---|
-| `n_sites` | Number of CpG sites shared between ONT and truth |
-| `pearson_r` | Pearson correlation coefficient |
-| `spearman_r` | Spearman rank correlation coefficient |
-| `mae` | Mean Absolute Error (in methylation fraction units, 0–1) |
-| `rmse` | Root Mean Square Error |
-| `r2` | Coefficient of determination (R²) |
-| `within_10pct` | Fraction of sites where \|ONT − truth\| ≤ 0.10 |
-| `within_20pct` | Fraction of sites where \|ONT − truth\| ≤ 0.20 |
-| `mean_ont` / `mean_truth` | Global mean methylation fraction |
-| `median_ont` / `median_truth` | Global median methylation fraction |
+| `n_sites` | CpG sites present in both ONT and truth after filtering |
+| `pearson_r`, `spearman_r` | Correlation coefficients, with p-values in `pearson_p` and `spearman_p` |
+| `mae`, `rmse` | Mean absolute error and root mean square error, on the 0–1 scale |
+| `r2` | Coefficient of determination of ONT against truth (y = x), not the square of Pearson r |
+| `within_10pct`, `within_20pct` | Fraction of sites where ONT and truth differ by at most 10 or 20 percentage points |
+| `mean_*`, `median_*` | Mean and median methylation fraction for ONT and truth |
 
 ### Figure panels
 
-1. **Density scatter** — 2D histogram of ONT vs truth methylation with y=x reference line
-2. **Bland–Altman** — mean vs difference plot with ±1.96 SD limits of agreement
-3. **Error distribution** — histogram of (ONT − truth) residuals
-4. **Methylation distribution** — overlaid histograms of ONT and truth fractions
-5. **Per-chromosome Pearson r** — horizontal bar chart coloured by r value (blue ≥ 0.9, orange ≥ 0.7, red < 0.7)
-6. **Error vs coverage** — median absolute error per ONT coverage decile bin
+1. Density of ONT against truth methylation
+2. Bland–Altman plot with 95% limits of agreement (±1.96 SD)
+3. Distribution of ONT − truth differences
+4. Methylation distribution in each dataset
+5. Pearson r per chromosome (blue ≥ 0.9, orange ≥ 0.7, red below 0.7)
+6. Median absolute error by ONT coverage decile
 
----
+## Development
 
-## How truth merging works
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
 
-When more than one file is passed to `--truth`:
+Report problems or suggest changes through
+[GitHub issues](https://github.com/j-jamshidi/MethONTBench/issues). Do not attach patient data
+or other identifiable genomic data. Changes between versions are listed in the
+[changelog](CHANGELOG.md).
 
-1. Each file is loaded independently and filtered by `--min-cov-truth`
-2. All files are outer-joined on `(chrom, start, end)` — sites missing from one replicate get `NaN` for that replicate
-3. Methylation fractions are averaged across replicates (NaN-aware mean, so partial data is still used)
-4. Sites where all replicates are missing are dropped
+## Citation
 
-The merged result can be saved with `--save-merged-truth` for inspection or reuse.
-
----
+If you use MethONTBench, cite this repository and the version you ran. GitHub's
+**Cite this repository** button gives the reference, taken from [CITATION.cff](CITATION.cff).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)
